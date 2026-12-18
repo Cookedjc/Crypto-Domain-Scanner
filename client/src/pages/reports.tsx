@@ -265,7 +265,7 @@ function FilterPanel({ filters, onFiltersChange, availableTypes, availableLevels
               <div className="space-y-2">
                 <p className="text-[10px] font-mono text-muted-foreground uppercase tracking-wider">Compliance</p>
                 <div className="flex flex-wrap gap-1">
-                  {["all", "compliant", "violation"].map(status => (
+                  {["all", "compliant", "needs_review", "violation"].map(status => (
                     <Badge
                       key={status}
                       variant={(filters.complianceStatus || "") === (status === "all" ? "" : status) ? "default" : "outline"}
@@ -273,7 +273,13 @@ function FilterPanel({ filters, onFiltersChange, availableTypes, availableLevels
                       onClick={() => onFiltersChange({ ...filters, complianceStatus: status === "all" ? undefined : status })}
                       data-testid={`filter-compliance-${status}`}
                     >
-                      {status === "all" ? "All" : status === "compliant" ? "Compliant" : "Violations"}
+                      {status === "all"
+                        ? "All"
+                        : status === "compliant"
+                          ? "Compliant"
+                          : status === "needs_review"
+                            ? "Needs Review"
+                            : "Violations"}
                     </Badge>
                   ))}
                 </div>
@@ -295,8 +301,9 @@ function OverviewTab({ dashboard, onChartClick }: { dashboard: DashboardData; on
   ].filter(d => d.value > 0);
 
   const compliancePieData = [
-    { name: "Compliant", value: compliance.compliant },
-    { name: "Violations", value: compliance.violations },
+    { name: "Compliant", value: compliance.compliant, statusKey: "compliant", fill: "hsl(142, 71%, 45%)" },
+    { name: "Needs Review", value: compliance.needsReview || 0, statusKey: "needs_review", fill: "hsl(38, 92%, 50%)" },
+    { name: "Violations", value: compliance.violations, statusKey: "violation", fill: "hsl(0, 84%, 60%)" },
   ].filter(d => d.value > 0);
 
   const gaugeData = [{ name: "Compliance", value: compliance.complianceRate, fill: compliance.complianceRate >= 80 ? "hsl(142, 71%, 45%)" : compliance.complianceRate >= 50 ? "hsl(38, 92%, 50%)" : "hsl(0, 84%, 60%)" }];
@@ -330,10 +337,10 @@ function OverviewTab({ dashboard, onChartClick }: { dashboard: DashboardData; on
         <KpiCard
           title="Violations"
           value={compliance.violations}
-          subtitle={`${compliance.totalMatches} total matches`}
+          subtitle={compliance.needsReview > 0 ? `${compliance.needsReview} needs review · ${compliance.totalMatches} matches` : `${compliance.totalMatches} total matches`}
           icon={AlertTriangle}
-          color={compliance.violations > 0 ? "bg-rose-500/10 text-rose-500" : "bg-emerald-500/10 text-emerald-500"}
-          trend={compliance.violations > 0 ? { direction: "down", label: `${compliance.violations} issues` } : { direction: "up", label: "Clean" }}
+          color={compliance.violations > 0 ? "bg-rose-500/10 text-rose-500" : compliance.needsReview > 0 ? "bg-amber-500/10 text-amber-500" : "bg-emerald-500/10 text-emerald-500"}
+          trend={compliance.violations > 0 ? { direction: "down", label: `${compliance.violations} issues` } : compliance.needsReview > 0 ? { direction: "neutral", label: `${compliance.needsReview} review` } : { direction: "up", label: "Clean" }}
         />
       </div>
 
@@ -386,11 +393,15 @@ function OverviewTab({ dashboard, onChartClick }: { dashboard: DashboardData; on
               <PieChart>
                 <Pie data={compliancePieData} cx="50%" cy="50%" innerRadius={50} outerRadius={75} paddingAngle={4} dataKey="value"
                   label={({ name, percent }) => `${name} ${(percent * 100).toFixed(0)}%`}
-                  onClick={(_, idx) => onChartClick("complianceStatus", idx === 0 ? "compliant" : "violation")}
+                  onClick={(_, idx) => {
+                    const entry = compliancePieData[idx];
+                    if (entry) onChartClick("complianceStatus", entry.statusKey);
+                  }}
                   className="cursor-pointer"
                 >
-                  <Cell fill="hsl(142, 71%, 45%)" />
-                  <Cell fill="hsl(0, 84%, 60%)" />
+                  {compliancePieData.map((entry, idx) => (
+                    <Cell key={idx} fill={entry.fill} />
+                  ))}
                 </Pie>
                 <RechartsTooltip contentStyle={TOOLTIP_STYLE} />
                 <Legend wrapperStyle={{ fontSize: 11 }} />
@@ -604,14 +615,20 @@ function ComplianceTab({ dashboard }: { dashboard: DashboardData }) {
       results = results.filter(r =>
         r.componentName.toLowerCase().includes(lower) ||
         r.policyName.toLowerCase().includes(lower) ||
-        r.violations.some(v => v.toLowerCase().includes(lower))
+        (r.oid && r.oid.toLowerCase().includes(lower)) ||
+        (r.resolvedPrimitive && r.resolvedPrimitive.toLowerCase().includes(lower)) ||
+        (r.matchMethod && r.matchMethod.toLowerCase().includes(lower)) ||
+        r.violations.some(v => v.toLowerCase().includes(lower)) ||
+        (r.warnings && r.warnings.some(w => w.toLowerCase().includes(lower)))
       );
     }
+    const statusOrder = (r: DashboardData["compliance"]["results"][number]) =>
+      r.status === "violation" ? 0 : r.status === "needs_review" ? 1 : 2;
     results = [...results].sort((a, b) => {
       let cmp = 0;
       if (sortField === "componentName") cmp = a.componentName.localeCompare(b.componentName);
       else if (sortField === "policyName") cmp = a.policyName.localeCompare(b.policyName);
-      else if (sortField === "compliant") cmp = Number(a.compliant) - Number(b.compliant);
+      else if (sortField === "compliant") cmp = statusOrder(a) - statusOrder(b);
       else if (sortField === "componentType") cmp = a.componentType.localeCompare(b.componentType);
       return sortDir === "desc" ? -cmp : cmp;
     });
@@ -637,11 +654,42 @@ function ComplianceTab({ dashboard }: { dashboard: DashboardData }) {
 
   return (
     <div className="space-y-4">
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
         <KpiCard title="Compliant" value={compliance.compliant} icon={CheckCircle2} color="bg-emerald-500/10 text-emerald-500" testId="kpi-compliant" />
+        <KpiCard
+          title="Needs Review"
+          value={compliance.needsReview || 0}
+          subtitle={compliance.missingProperties > 0 ? `${compliance.missingProperties} missing metadata` : "Incomplete / unknown"}
+          icon={AlertTriangle}
+          color="bg-amber-500/10 text-amber-500"
+          testId="kpi-needs-review"
+        />
         <KpiCard title="Violations" value={compliance.violations} icon={XCircle} color="bg-rose-500/10 text-rose-500" testId="kpi-violations-detail" />
         <KpiCard title="Active Policies" value={compliance.activePolicies} subtitle={`${compliance.totalPolicies} total`} icon={ShieldCheck} color="bg-primary/10 text-primary" testId="kpi-active-policies" />
       </div>
+
+      {/* Resolution method summary bar */}
+      <Card className="border-border/50">
+        <CardContent className="py-3 px-4 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <span className="font-mono uppercase tracking-wider text-[10px] text-muted-foreground">Match Resolution Breakdown</span>
+          <div className="flex flex-wrap items-center gap-2 font-mono">
+            <Badge variant="outline" className="text-[10px] border-emerald-500/40 text-emerald-500" data-testid="badge-oid-matched">
+              OID Matched: {compliance.oidMatched || 0}
+            </Badge>
+            <Badge variant="outline" className="text-[10px] border-amber-500/40 text-amber-500" data-testid="badge-oid-fallback">
+              OID→Name Fallback: {compliance.oidFallback || 0}
+            </Badge>
+            <Badge variant="outline" className="text-[10px]" data-testid="badge-name-matched">
+              Name Matched: {compliance.nameMatched || 0}
+            </Badge>
+            {(compliance.missingProperties || 0) > 0 && (
+              <Badge variant="outline" className="text-[10px] border-amber-500/40 text-amber-500" data-testid="badge-missing-props">
+                Missing Metadata: {compliance.missingProperties}
+              </Badge>
+            )}
+          </div>
+        </CardContent>
+      </Card>
 
       <Card>
         <CardHeader className="pb-2">
@@ -653,7 +701,7 @@ function ComplianceTab({ dashboard }: { dashboard: DashboardData }) {
             <div className="relative w-full sm:w-64">
               <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-muted-foreground" />
               <Input
-                placeholder="Search components, policies..."
+                placeholder="Search components, OIDs, policies..."
                 value={searchTerm}
                 onChange={e => setSearchTerm(e.target.value)}
                 className="pl-8 text-sm"
@@ -671,29 +719,88 @@ function ComplianceTab({ dashboard }: { dashboard: DashboardData }) {
                     <tr className="border-b">
                       <th className="py-2 pr-3 text-left"><SortBtn field="componentName" label="Component" /></th>
                       <th className="py-2 pr-3 text-left"><SortBtn field="componentType" label="Type" /></th>
+                      <th className="py-2 pr-3 text-left text-[10px] font-mono text-muted-foreground uppercase tracking-wider">Resolution</th>
                       <th className="py-2 pr-3 text-left"><SortBtn field="policyName" label="Policy" /></th>
                       <th className="py-2 pr-3 text-left"><SortBtn field="compliant" label="Status" /></th>
                       <th className="py-2 pr-3 text-left text-[10px] font-mono text-muted-foreground uppercase tracking-wider">Details</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {paged.map((result, idx) => (
+                    {paged.map((result, idx) => {
+                      const status = result.status || (result.compliant ? "compliant" : "violation");
+                      const warnings = result.warnings || [];
+                      const methodLabel =
+                        result.matchMethod === "oid"
+                          ? "OID"
+                          : result.matchMethod === "oid-fallback"
+                            ? "OID→Name"
+                            : "Name";
+
+                      return (
                       <tr key={`${result.componentId}-${result.policyId}-${idx}`} className="border-b border-border/50 last:border-0" data-testid={`compliance-row-${idx}`}>
-                        <td className="py-2 pr-3 font-medium text-sm">{result.componentName}</td>
-                        <td className="py-2 pr-3"><Badge variant="secondary" className="text-[10px]">{result.componentType}</Badge></td>
-                        <td className="py-2 pr-3 text-sm">{result.policyName}</td>
                         <td className="py-2 pr-3">
-                          {result.compliant ? (
+                          <div className="font-medium text-sm">{result.componentName}</div>
+                          {result.oid && (
+                            <div className="text-[10px] font-mono text-muted-foreground">{result.oid}</div>
+                          )}
+                        </td>
+                        <td className="py-2 pr-3"><Badge variant="secondary" className="text-[10px]">{result.componentType}</Badge></td>
+                        <td className="py-2 pr-3">
+                          <div className="flex flex-wrap items-center gap-1">
+                            <Badge
+                              variant="outline"
+                              className={`text-[10px] font-mono ${
+                                result.matchMethod === "oid"
+                                  ? "border-emerald-500/40 text-emerald-500"
+                                  : result.matchMethod === "oid-fallback"
+                                    ? "border-amber-500/40 text-amber-500"
+                                    : "text-muted-foreground"
+                              }`}
+                            >
+                              {methodLabel}
+                            </Badge>
+                            {result.resolvedPrimitive && (
+                              <Badge
+                                variant="secondary"
+                                className={`text-[10px] font-mono ${result.unknownPrimitive ? "bg-amber-500/15 text-amber-500" : ""}`}
+                              >
+                                {result.resolvedPrimitive}
+                              </Badge>
+                            )}
+                            {result.resolvedKeySize != null && (
+                              <Badge variant="outline" className="text-[10px] font-mono">
+                                {result.resolvedKeySize}-bit
+                              </Badge>
+                            )}
+                          </div>
+                        </td>
+                        <td className="py-2 pr-3 text-sm">{result.policyName}</td>
+                        <td className="py-2 pr-3 whitespace-nowrap">
+                          {status === "compliant" ? (
                             <Badge variant="outline" className="text-[10px] text-emerald-500 border-emerald-500/30">Compliant</Badge>
+                          ) : status === "needs_review" ? (
+                            <Badge variant="outline" className="text-[10px] text-amber-500 border-amber-500/30">Needs Review</Badge>
                           ) : (
                             <Badge variant="outline" className="text-[10px] text-rose-500 border-rose-500/30">Violation</Badge>
                           )}
                         </td>
-                        <td className="py-2 pr-3 text-xs text-muted-foreground max-w-[200px]">
-                          {result.violations.length > 0 ? result.violations.join("; ") : "Meets requirements"}
+                        <td className="py-2 pr-3 text-xs text-muted-foreground max-w-[280px]">
+                          {result.violations.length > 0 || warnings.length > 0 ? (
+                            <div className="space-y-1">
+                              {result.violations.map((v, i) => (
+                                <div key={`v-${i}`} className="text-rose-400">{v}</div>
+                              ))}
+                              {warnings.map((w, i) => (
+                                <div key={`w-${i}`} className="text-amber-500">{w}</div>
+                              ))}
+                            </div>
+                          ) : (
+                            "Meets requirements"
+                          )}
                         </td>
                       </tr>
-                    ))}
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -997,15 +1104,26 @@ function DashboardView({ onViewSnapshots }: { onViewSnapshots: () => void }) {
     lines.push("COMPLIANCE SUMMARY");
     lines.push(`Active Policies: ${dashboard.compliance.activePolicies} / ${dashboard.compliance.totalPolicies}`);
     lines.push(`Compliance Rate: ${dashboard.compliance.complianceRate}%`);
-    lines.push(`Compliant: ${dashboard.compliance.compliant} | Violations: ${dashboard.compliance.violations}`);
+    lines.push(`Compliant: ${dashboard.compliance.compliant} | Needs Review: ${dashboard.compliance.needsReview || 0} | Violations: ${dashboard.compliance.violations}`);
+    lines.push(`Match Resolution: ${dashboard.compliance.oidMatched || 0} OID | ${dashboard.compliance.oidFallback || 0} OID->Name | ${dashboard.compliance.nameMatched || 0} Name | ${dashboard.compliance.missingProperties || 0} Missing Metadata`);
     lines.push("");
 
-    const violations = dashboard.compliance.results.filter(r => !r.compliant);
+    const violations = dashboard.compliance.results.filter(r => (r.status || (r.compliant ? "compliant" : "violation")) === "violation");
     if (violations.length > 0) {
       lines.push("VIOLATIONS");
       violations.forEach(v => {
-        lines.push(`  ${v.componentName} (${v.componentType}) -> ${v.policyName}`);
+        lines.push(`  ${v.componentName} (${v.componentType}, ${v.matchMethod?.toUpperCase() || "NAME"}) -> ${v.policyName}`);
         v.violations.forEach(msg => lines.push(`    [!] ${msg}`));
+      });
+      lines.push("");
+    }
+
+    const needsReview = dashboard.compliance.results.filter(r => r.status === "needs_review");
+    if (needsReview.length > 0) {
+      lines.push("NEEDS REVIEW (MISSING METADATA / UNKNOWN PRIMITIVE)");
+      needsReview.forEach(r => {
+        lines.push(`  ${r.componentName} (${r.componentType}, primitive: ${r.resolvedPrimitive || "Unknown"}) -> ${r.policyName}`);
+        (r.warnings || []).forEach(msg => lines.push(`    [?] ${msg}`));
       });
       lines.push("");
     }

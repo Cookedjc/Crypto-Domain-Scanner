@@ -101,6 +101,7 @@ export default function PoliciesPage() {
   const [editingPolicy, setEditingPolicy] = useState<SecurityPolicy | null>(null);
   const [form, setForm] = useState<CreateSecurityPolicyRequest>(EMPTY_FORM);
   const [matchResults, setMatchResults] = useState<any>(null);
+  const [matchStatusFilter, setMatchStatusFilter] = useState<"all" | "violation" | "needs_review" | "compliant">("all");
 
   const [algorithmInput, setAlgorithmInput] = useState("");
   const [prohibitedInput, setProhibitedInput] = useState("");
@@ -333,17 +334,32 @@ export default function PoliciesPage() {
                 <CardContent className="py-12 text-center text-muted-foreground">
                   <Scan className="w-12 h-12 mx-auto mb-4 text-muted-foreground/50" />
                   <p className="text-lg font-medium mb-1">No matching results yet</p>
-                  <p className="text-sm mb-4">Click "Match CBOM" to compare your CBOM components against active policies.</p>
+                  <p className="text-sm mb-4">Click "Match CBOM" to evaluate components using OID-first resolution, real key sizes, and metadata completeness checks.</p>
                   <Button onClick={handleMatch} disabled={matchMutation.isPending || !components?.length || !policies?.length} className="gap-2" data-testid="button-run-matching">
                     {matchMutation.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Scan className="w-4 h-4" />}
                     Run Matching
                   </Button>
                 </CardContent>
               </Card>
-            ) : (
+            ) : (() => {
+              const allResults: any[] = matchResults.results || [];
+              const compliantCount = matchResults.summary?.compliant ?? allResults.filter((r: any) => (r.status || (r.compliant ? "compliant" : "violation")) === "compliant").length;
+              const needsReviewCount = matchResults.summary?.needsReview ?? allResults.filter((r: any) => r.status === "needs_review" || r.needsReview).length;
+              const violationCount = matchResults.summary?.violations ?? allResults.filter((r: any) => (r.status || (r.compliant ? "compliant" : "violation")) === "violation").length;
+              const oidMatchedCount = matchResults.summary?.oidMatched ?? allResults.filter((r: any) => r.matchMethod === "oid").length;
+              const oidFallbackCount = matchResults.summary?.oidFallback ?? allResults.filter((r: any) => r.matchMethod === "oid-fallback").length;
+              const nameMatchedCount = matchResults.summary?.nameMatched ?? allResults.filter((r: any) => r.matchMethod === "name").length;
+              const visibleResults = matchStatusFilter === "all"
+                ? allResults
+                : allResults.filter((r: any) => {
+                    const st = r.status || (r.compliant ? "compliant" : "violation");
+                    return st === matchStatusFilter;
+                  });
+
+              return (
               <div className="space-y-4">
                 {/* Match summary */}
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                   <Card className="border-border/50">
                     <CardContent className="p-4 flex items-center gap-3">
                       <div className="p-2 rounded-lg bg-primary/10">
@@ -352,6 +368,9 @@ export default function PoliciesPage() {
                       <div>
                         <p className="text-2xl font-bold font-mono" data-testid="text-total-matches">{matchResults.matched}</p>
                         <p className="text-xs text-muted-foreground">Total Matches</p>
+                        <p className="text-[10px] font-mono text-muted-foreground/80 mt-0.5">
+                          {oidMatchedCount} OID · {oidFallbackCount > 0 ? `${oidFallbackCount} OID→Name · ` : ""}{nameMatchedCount} Name
+                        </p>
                       </div>
                     </CardContent>
                   </Card>
@@ -362,9 +381,23 @@ export default function PoliciesPage() {
                       </div>
                       <div>
                         <p className="text-2xl font-bold font-mono text-emerald-500" data-testid="text-compliant-matches">
-                          {matchResults.results.filter((r: any) => r.compliant).length}
+                          {compliantCount}
                         </p>
                         <p className="text-xs text-muted-foreground">Compliant</p>
+                      </div>
+                    </CardContent>
+                  </Card>
+                  <Card className="border-border/50">
+                    <CardContent className="p-4 flex items-center gap-3">
+                      <div className="p-2 rounded-lg bg-amber-500/10">
+                        <AlertTriangle className="w-5 h-5 text-amber-500" />
+                      </div>
+                      <div>
+                        <p className="text-2xl font-bold font-mono text-amber-500" data-testid="text-needs-review-matches">
+                          {needsReviewCount}
+                        </p>
+                        <p className="text-xs text-muted-foreground">Needs Review</p>
+                        <p className="text-[10px] text-muted-foreground/80 mt-0.5">Missing metadata / Unknown</p>
                       </div>
                     </CardContent>
                   </Card>
@@ -375,12 +408,38 @@ export default function PoliciesPage() {
                       </div>
                       <div>
                         <p className="text-2xl font-bold font-mono text-rose-500" data-testid="text-violation-matches">
-                          {matchResults.results.filter((r: any) => !r.compliant).length}
+                          {violationCount}
                         </p>
                         <p className="text-xs text-muted-foreground">Violations</p>
                       </div>
                     </CardContent>
                   </Card>
+                </div>
+
+                {/* Status filter bar */}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {([
+                      { key: "all", label: `All (${allResults.length})` },
+                      { key: "violation", label: `Violations (${violationCount})` },
+                      { key: "needs_review", label: `Needs Review (${needsReviewCount})` },
+                      { key: "compliant", label: `Compliant (${compliantCount})` },
+                    ] as const).map(opt => (
+                      <Button
+                        key={opt.key}
+                        size="sm"
+                        variant={matchStatusFilter === opt.key ? "default" : "outline"}
+                        className="h-7 text-xs"
+                        onClick={() => setMatchStatusFilter(opt.key)}
+                        data-testid={`filter-match-status-${opt.key}`}
+                      >
+                        {opt.label}
+                      </Button>
+                    ))}
+                  </div>
+                  <span className="text-xs text-muted-foreground font-mono">
+                    OID-first resolution with name fallback &amp; metadata verification
+                  </span>
                 </div>
 
                 {/* Match results table */}
@@ -391,25 +450,42 @@ export default function PoliciesPage() {
                         <tr>
                           <th className="px-4 py-3 text-left text-xs font-mono uppercase text-muted-foreground">Status</th>
                           <th className="px-4 py-3 text-left text-xs font-mono uppercase text-muted-foreground">Component</th>
+                          <th className="px-4 py-3 text-left text-xs font-mono uppercase text-muted-foreground">Resolution</th>
                           <th className="px-4 py-3 text-left text-xs font-mono uppercase text-muted-foreground">Matched Policy</th>
-                          <th className="px-4 py-3 text-left text-xs font-mono uppercase text-muted-foreground">Violations</th>
+                          <th className="px-4 py-3 text-left text-xs font-mono uppercase text-muted-foreground">Findings</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-border/30">
-                        {matchResults.results.length === 0 ? (
+                        {visibleResults.length === 0 ? (
                           <tr>
-                            <td colSpan={4} className="px-4 py-8 text-center text-muted-foreground">
-                              No matching components found for active policies.
+                            <td colSpan={5} className="px-4 py-8 text-center text-muted-foreground">
+                              No matching components found for the selected filter.
                             </td>
                           </tr>
                         ) : (
-                          matchResults.results.map((result: any, idx: number) => (
-                            <tr key={idx} className="hover:bg-muted/20 transition-colors" data-testid={`row-match-${idx}`}>
-                              <td className="px-4 py-3">
-                                {result.compliant ? (
+                          visibleResults.map((result: any, idx: number) => {
+                            const status = result.status || (result.compliant ? "compliant" : "violation");
+                            const warnings: string[] = result.warnings || [];
+                            const violations: string[] = result.violations || [];
+                            const matchMethodLabel =
+                              result.matchMethod === "oid"
+                                ? "OID"
+                                : result.matchMethod === "oid-fallback"
+                                  ? "OID→Name"
+                                  : "Name";
+
+                            return (
+                            <tr key={`${result.componentId}-${result.policyId}-${idx}`} className="hover:bg-muted/20 transition-colors" data-testid={`row-match-${idx}`}>
+                              <td className="px-4 py-3 whitespace-nowrap">
+                                {status === "compliant" ? (
                                   <div className="inline-flex items-center gap-1.5 px-2 py-1 rounded-full bg-emerald-500/10">
                                     <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
                                     <span className="text-xs font-medium text-emerald-500">Compliant</span>
+                                  </div>
+                                ) : status === "needs_review" ? (
+                                  <div className="inline-flex items-center gap-1.5 px-2 py-1 rounded-full bg-amber-500/10">
+                                    <AlertTriangle className="w-3.5 h-3.5 text-amber-500" />
+                                    <span className="text-xs font-medium text-amber-500">Needs Review</span>
                                   </div>
                                 ) : (
                                   <div className="inline-flex items-center gap-1.5 px-2 py-1 rounded-full bg-rose-500/10">
@@ -418,17 +494,59 @@ export default function PoliciesPage() {
                                   </div>
                                 )}
                               </td>
-                              <td className="px-4 py-3 font-medium text-sm">{result.componentName}</td>
+                              <td className="px-4 py-3">
+                                <div className="font-medium text-sm">{result.componentName}</div>
+                                {result.oid && (
+                                  <div className="text-[11px] font-mono text-muted-foreground mt-0.5">OID: {result.oid}</div>
+                                )}
+                              </td>
+                              <td className="px-4 py-3">
+                                <div className="flex flex-wrap items-center gap-1">
+                                  <Badge
+                                    variant="outline"
+                                    className={`font-mono text-[10px] ${
+                                      result.matchMethod === "oid"
+                                        ? "border-emerald-500/40 text-emerald-500"
+                                        : result.matchMethod === "oid-fallback"
+                                          ? "border-amber-500/40 text-amber-500"
+                                          : "border-border text-muted-foreground"
+                                    }`}
+                                  >
+                                    {matchMethodLabel}
+                                  </Badge>
+                                  {result.resolvedPrimitive && (
+                                    <Badge
+                                      variant="secondary"
+                                      className={`font-mono text-[10px] ${
+                                        result.unknownPrimitive ? "bg-amber-500/15 text-amber-500" : ""
+                                      }`}
+                                    >
+                                      {result.resolvedPrimitive}
+                                    </Badge>
+                                  )}
+                                  {result.resolvedKeySize != null && (
+                                    <Badge variant="outline" className="font-mono text-[10px]">
+                                      {result.resolvedKeySize}-bit
+                                    </Badge>
+                                  )}
+                                </div>
+                              </td>
                               <td className="px-4 py-3">
                                 <Badge variant="outline" className="font-mono text-[10px]">{result.policyName}</Badge>
                               </td>
                               <td className="px-4 py-3 text-sm text-muted-foreground">
-                                {result.violations.length > 0 ? (
+                                {violations.length > 0 || warnings.length > 0 ? (
                                   <div className="space-y-1">
-                                    {result.violations.map((v: string, i: number) => (
-                                      <div key={i} className="flex items-start gap-1.5">
-                                        <AlertTriangle className="w-3.5 h-3.5 text-rose-500 mt-0.5 shrink-0" />
-                                        <span className="text-xs">{v}</span>
+                                    {violations.map((v: string, i: number) => (
+                                      <div key={`v-${i}`} className="flex items-start gap-1.5">
+                                        <XCircle className="w-3.5 h-3.5 text-rose-500 mt-0.5 shrink-0" />
+                                        <span className="text-xs text-foreground/90">{v}</span>
+                                      </div>
+                                    ))}
+                                    {warnings.map((w: string, i: number) => (
+                                      <div key={`w-${i}`} className="flex items-start gap-1.5">
+                                        <AlertTriangle className="w-3.5 h-3.5 text-amber-500 mt-0.5 shrink-0" />
+                                        <span className="text-xs text-amber-500/90">{w}</span>
                                       </div>
                                     ))}
                                   </div>
@@ -437,14 +555,16 @@ export default function PoliciesPage() {
                                 )}
                               </td>
                             </tr>
-                          ))
+                            );
+                          })
                         )}
                       </tbody>
                     </table>
                   </div>
                 </Card>
               </div>
-            )}
+              );
+            })()}
           </TabsContent>
         </Tabs>
 

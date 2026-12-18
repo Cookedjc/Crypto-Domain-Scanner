@@ -22,6 +22,7 @@ import {
   type CbomComponent, type SecurityPolicy, type InsertQmiAsset
 } from "@shared/schema";
 import { parseSbom, parseSyslog, calculateQmiScore } from "./qmi-parser";
+import { matchComponentToPolicy, type ComplianceStatus, type MatchMethod, type KeySizeSource } from "./policy-matcher";
 import crypto from "crypto";
 import fs from "fs/promises";
 import path from "path";
@@ -1142,10 +1143,22 @@ export async function registerRoutes(
       const results: Array<{
         componentId: number;
         componentName: string;
+        componentType: string;
         policyId: number;
         policyName: string;
+        status: ComplianceStatus;
         compliant: boolean;
+        needsReview: boolean;
         violations: string[];
+        warnings: string[];
+        matchMethod: MatchMethod;
+        oid: string | null;
+        resolvedAlgorithm: string;
+        resolvedPrimitive: string;
+        resolvedKeySize: number | null;
+        keySizeSource: KeySizeSource;
+        missingCryptoProperties: boolean;
+        unknownPrimitive: boolean;
       }> = [];
 
       for (const component of components) {
@@ -1155,17 +1168,46 @@ export async function registerRoutes(
             results.push({
               componentId: component.id,
               componentName: component.name,
+              componentType: component.componentType || "Unknown",
               policyId: policy.id,
               policyName: policy.name,
-              compliant: matchResult.violations.length === 0,
+              status: matchResult.status,
+              compliant: matchResult.compliant,
+              needsReview: matchResult.needsReview,
               violations: matchResult.violations,
+              warnings: matchResult.warnings,
+              matchMethod: matchResult.matchMethod,
+              oid: matchResult.oid,
+              resolvedAlgorithm: matchResult.resolvedAlgorithm,
+              resolvedPrimitive: matchResult.resolvedPrimitive,
+              resolvedKeySize: matchResult.resolvedKeySize,
+              keySizeSource: matchResult.keySizeSource,
+              missingCryptoProperties: matchResult.missingCryptoProperties,
+              unknownPrimitive: matchResult.unknownPrimitive,
             });
           }
         }
       }
 
+      const compliant = results.filter(r => r.status === "compliant").length;
+      const violations = results.filter(r => r.status === "violation").length;
+      const needsReview = results.filter(r => r.status === "needs_review").length;
+      const oidMatched = results.filter(r => r.matchMethod === "oid").length;
+      const oidFallback = results.filter(r => r.matchMethod === "oid-fallback").length;
+      const nameMatched = results.filter(r => r.matchMethod === "name").length;
+      const missingProperties = results.filter(r => r.missingCryptoProperties).length;
+
       res.json({
         matched: results.length,
+        summary: {
+          compliant,
+          violations,
+          needsReview,
+          oidMatched,
+          oidFallback,
+          nameMatched,
+          missingProperties,
+        },
         results,
       });
     } catch (err) {
@@ -1257,8 +1299,19 @@ export async function registerRoutes(
         componentType: string;
         policyId: number;
         policyName: string;
+        status: ComplianceStatus;
         compliant: boolean;
+        needsReview: boolean;
         violations: string[];
+        warnings: string[];
+        matchMethod: MatchMethod;
+        oid: string | null;
+        resolvedAlgorithm: string;
+        resolvedPrimitive: string;
+        resolvedKeySize: number | null;
+        keySizeSource: KeySizeSource;
+        missingCryptoProperties: boolean;
+        unknownPrimitive: boolean;
         quantumLevel: number | null;
       }> = [];
 
@@ -1272,8 +1325,19 @@ export async function registerRoutes(
               componentType: component.componentType || "Unknown",
               policyId: policy.id,
               policyName: policy.name,
-              compliant: matchResult.violations.length === 0,
+              status: matchResult.status,
+              compliant: matchResult.compliant,
+              needsReview: matchResult.needsReview,
               violations: matchResult.violations,
+              warnings: matchResult.warnings,
+              matchMethod: matchResult.matchMethod,
+              oid: matchResult.oid,
+              resolvedAlgorithm: matchResult.resolvedAlgorithm,
+              resolvedPrimitive: matchResult.resolvedPrimitive,
+              resolvedKeySize: matchResult.resolvedKeySize,
+              keySizeSource: matchResult.keySizeSource,
+              missingCryptoProperties: matchResult.missingCryptoProperties,
+              unknownPrimitive: matchResult.unknownPrimitive,
               quantumLevel: component.nistQuantumSecurityLevel,
             });
           }
@@ -1282,13 +1346,20 @@ export async function registerRoutes(
 
       let filteredCompliance = complianceResults;
       if (filterCompliance === "compliant") {
-        filteredCompliance = complianceResults.filter(r => r.compliant);
+        filteredCompliance = complianceResults.filter(r => r.status === "compliant");
       } else if (filterCompliance === "violation") {
-        filteredCompliance = complianceResults.filter(r => !r.compliant);
+        filteredCompliance = complianceResults.filter(r => r.status === "violation");
+      } else if (filterCompliance === "needs_review") {
+        filteredCompliance = complianceResults.filter(r => r.status === "needs_review");
       }
 
-      const compliantCount = complianceResults.filter(r => r.compliant).length;
-      const violationCount = complianceResults.filter(r => !r.compliant).length;
+      const compliantCount = complianceResults.filter(r => r.status === "compliant").length;
+      const violationCount = complianceResults.filter(r => r.status === "violation").length;
+      const needsReviewCount = complianceResults.filter(r => r.status === "needs_review").length;
+      const oidMatchedCount = complianceResults.filter(r => r.matchMethod === "oid").length;
+      const oidFallbackCount = complianceResults.filter(r => r.matchMethod === "oid-fallback").length;
+      const nameMatchedCount = complianceResults.filter(r => r.matchMethod === "name").length;
+      const missingPropertiesCount = complianceResults.filter(r => r.missingCryptoProperties).length;
 
       const allTypes = Array.from(new Set(allComponents.map(c => c.componentType || "Unknown"))).sort();
       const allLevels = Array.from(new Set(allComponents.map(c => c.nistQuantumSecurityLevel))).sort((a, b) => (a ?? -1) - (b ?? -1));
@@ -1326,6 +1397,11 @@ export async function registerRoutes(
           totalMatches: complianceResults.length,
           compliant: compliantCount,
           violations: violationCount,
+          needsReview: needsReviewCount,
+          oidMatched: oidMatchedCount,
+          oidFallback: oidFallbackCount,
+          nameMatched: nameMatchedCount,
+          missingProperties: missingPropertiesCount,
           complianceRate: complianceResults.length > 0 ? Math.round((compliantCount / complianceResults.length) * 100) : 100,
           activePolicies: activePolicies.length,
           totalPolicies: policies.length,
@@ -1953,81 +2029,7 @@ async function scanGithubRepo(repoId: number, repoUrl: string, branch: string, u
   }
 }
 
-function matchComponentToPolicy(
-  component: CbomComponent,
-  policy: SecurityPolicy
-): { matched: boolean; violations: string[] } {
-  const violations: string[] = [];
-  const compName = (component.name || "").toUpperCase();
-  const compType = (component.componentType || "").toLowerCase();
-
-  const assetTypeMatches: Record<string, string[]> = {
-    mobile_devices: ["mobile", "android", "ios", "device"],
-    removable_media: ["usb", "removable", "portable", "external"],
-    servers_storage: ["server", "storage", "database", "algorithm", "library"],
-    email: ["email", "smtp", "imap", "mail", "s/mime"],
-    wireless_networks: ["wireless", "wifi", "wpa", "wep", "802.11"],
-    data_in_transit: ["tls", "ssl", "transport", "vpn", "ipsec", "https", "algorithm"],
-    backup_media: ["backup", "archive", "tape"],
-    databases: ["database", "db", "sql", "nosql", "algorithm"],
-    cloud_services: ["cloud", "saas", "paas", "iaas"],
-    iot_devices: ["iot", "sensor", "embedded", "scada"],
-    custom: [],
-  };
-
-  const categoryKeywords = assetTypeMatches[policy.assetCategory] || [];
-  const isRelevant = categoryKeywords.length === 0 || categoryKeywords.some(kw =>
-    compName.toLowerCase().includes(kw) || compType.includes(kw)
-  );
-
-  if (!isRelevant) {
-    return { matched: false, violations: [] };
-  }
-
-  if (policy.allowedAlgorithms && policy.allowedAlgorithms.length > 0) {
-    const allowed = policy.allowedAlgorithms.some(alg =>
-      compName.includes(alg.toUpperCase())
-    );
-    if (!allowed && compType === "algorithm") {
-      violations.push(`Algorithm "${component.name}" is not in the allowed list: ${policy.allowedAlgorithms.join(", ")}`);
-    }
-  }
-
-  if (policy.prohibitedAlgorithms && policy.prohibitedAlgorithms.length > 0) {
-    const prohibited = policy.prohibitedAlgorithms.find(alg =>
-      compName.includes(alg.toUpperCase())
-    );
-    if (prohibited) {
-      violations.push(`Algorithm "${component.name}" matches prohibited algorithm: ${prohibited}`);
-    }
-  }
-
-  if (policy.minimumKeySize && component.nistQuantumSecurityLevel !== null) {
-    const impliedKeySize = (component.nistQuantumSecurityLevel || 0) * 64;
-    if (impliedKeySize < policy.minimumKeySize) {
-      violations.push(`Key size (estimated ${impliedKeySize}-bit from NIST Level ${component.nistQuantumSecurityLevel}) is below minimum ${policy.minimumKeySize}-bit`);
-    }
-  }
-
-  if (policy.minimumNistLevel && policy.minimumNistLevel > 0) {
-    const compLevel = component.nistQuantumSecurityLevel || 0;
-    if (compLevel < policy.minimumNistLevel && compType === "algorithm") {
-      violations.push(`NIST Quantum Security Level ${compLevel} is below required minimum Level ${policy.minimumNistLevel}`);
-    }
-  }
-
-  if (policy.pqcRequired) {
-    const pqcAlgorithms = ["ML-KEM", "KYBER", "ML-DSA", "DILITHIUM", "SPHINCS", "FALCON", "XMSS", "LMS"];
-    const isPqc = pqcAlgorithms.some(alg => compName.includes(alg));
-    const isSymmetric = ["AES", "SHA", "HMAC", "CHACHA", "BLAKE"].some(alg => compName.includes(alg));
-
-    if (!isPqc && !isSymmetric && compType === "algorithm") {
-      violations.push(`Post-quantum cryptography is required but "${component.name}" is not a PQC algorithm`);
-    }
-  }
-
-  return { matched: true, violations };
-}
+// Policy matching logic moved to ./policy-matcher.ts
 
 // ==================== RFC 5424 Parser ====================
 
