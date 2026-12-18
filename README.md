@@ -52,3 +52,14 @@ OpenSSL is included for scans. Custom scripts requiring additional commands
 the image. Files uploaded to `/tmp` are temporary and are not persisted by the
 database volume. Configured script output directories are container paths;
 mount a host directory if you need those outputs to survive recreation.
+
+## Recent Code Changes
+
+### Hardened Policy Matching & Compliance Reporting (December 2026)
+
+- **OID-first policy matching (`server/policy-matcher.ts`)**: Added a dedicated policy evaluation module with a built-in OID registry covering symmetric, hash, MAC/KDF, classical asymmetric, and NIST post-quantum algorithms (ML-KEM, ML-DSA, SLH-DSA). Components are resolved by OID first with normalized algorithm-name fallback (`oid`, `oid-fallback`, `name`).
+- **Real key-size extraction & metadata completeness checks**: Extracts key sizes from CycloneDX metadata, parameter sets/curves, OIDs, or algorithm names before falling back to NIST level estimates. Flags components missing `cryptoProperties` or with an `Unknown` primitive so incomplete assets do not silently pass compliance.
+- **Three-state compliance API (`server/routes.ts`, `shared/routes.ts`)**: Updated `POST /api/policies/match` and `GET /api/reports/dashboard` to return `compliant`, `needs_review`, and `violation` statuses, review warnings, resolution metadata (`matchMethod`, `oid`, `resolvedAlgorithm`, `resolvedPrimitive`, `resolvedKeySize`, `keySizeSource`), summary counters, and `complianceStatus=needs_review` filtering.
+- **Policies UI enhancements (`client/src/pages/policies.tsx`)**: Upgraded the CBOM Matching tab with a four-card summary (Total Matches with OID vs. Name breakdown, Compliant, Needs Review, Violations), status filter controls, a Resolution column, and combined violation/warning findings.
+- **Reports UI enhancements (`client/src/pages/reports.tsx`, `client/src/hooks/use-reports.ts`)**: Added `Needs Review` to the compliance filter bar and Overview pie chart, expanded the Compliance tab with four KPI cards and a Match Resolution Breakdown bar, added resolution metadata and warnings to the Compliance Details table and search, and included the new metrics in text snapshot exports.
+
